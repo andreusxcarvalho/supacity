@@ -20,8 +20,6 @@ supabase/.branches/
 # Local artifacts
 .DS_Store
 *.log
-.vercel
-.env*
 
 # Browser test artifacts
 playwright-report/
