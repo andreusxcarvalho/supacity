@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
-import { Html, OrbitControls, RoundedBox } from '@react-three/drei';
+import { createInstances, Html, OrbitControls, RoundedBox } from '@react-three/drei';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import type { Building, BuildingDesign } from '../lib/types';
@@ -18,6 +18,10 @@ type CitySceneProps = {
 };
 
 type Vec3 = [number, number, number];
+
+// All small architectural details share two GPU draw calls, even in a full city.
+const [SolidBoxes, SolidBox] = createInstances();
+const [GlowingBoxes, GlowingBox] = createInstances();
 
 const palette = {
   lawn: '#b6d8a2',
@@ -42,6 +46,10 @@ function Box({ position = [0, 0, 0], size, color, rotation, emissive, opacity = 
   emissive?: string;
   opacity?: number;
 }) {
+  if (opacity === 1) {
+    const Instance = emissive ? GlowingBox : SolidBox;
+    return <Instance position={position} rotation={rotation} scale={size} color={color} raycast={() => null} />;
+  }
   return <mesh position={position} rotation={rotation} castShadow receiveShadow>
     <boxGeometry args={size} />
     <meshStandardMaterial color={color} roughness={0.8} emissive={emissive ?? '#000000'} emissiveIntensity={emissive ? 0.55 : 0} transparent={opacity < 1} opacity={opacity} />
@@ -188,10 +196,10 @@ function BuildingModel({ design, online, night, preview = false }: { design: Bui
   </group>;
 }
 
-function SelectionRing({ selected, hovered, occupied }: { selected: boolean; hovered: boolean; occupied: boolean }) {
+function SelectionRing({ selected, hovered, occupied, reducedMotion }: { selected: boolean; hovered: boolean; occupied: boolean; reducedMotion: boolean }) {
   const ring = useRef<THREE.Group>(null);
   useFrame(({ clock }) => {
-    if (ring.current) ring.current.position.y = 0.085 + (selected ? Math.sin(clock.elapsedTime * 2) * 0.018 : 0);
+    if (ring.current) ring.current.position.y = 0.085 + (selected && !reducedMotion ? Math.sin(clock.elapsedTime * 2) * 0.018 : 0);
   });
   return <group ref={ring} position={[0, 0.085, 0]}>
     {[-1, 1].flatMap(side => [
@@ -256,7 +264,7 @@ function CityLot({ plot, building, selected, selectedBuilding, online, onPlotSel
     {design && <group ref={buildingGroup} position={[0, 0.075, -0.08]}>
       <BuildingModel design={design} online={online} night={!daylight} preview={Boolean(preview)} />
     </group>}
-    {(selected || selectedBuilding || hovered) && <SelectionRing selected={selected || selectedBuilding} hovered={hovered} occupied={Boolean(building)} />}
+    {(selected || selectedBuilding || hovered) && <SelectionRing selected={selected || selectedBuilding} hovered={hovered} occupied={Boolean(building)} reducedMotion={reducedMotion} />}
     {hovered && <Html position={[0, design ? Math.min(5, Math.max(1, design.floors)) * 0.74 + 1.25 : 0.65, 0]} center style={{ pointerEvents: 'none', whiteSpace: 'nowrap' }}>
       <div style={{ background: '#fffdf6', border: '1px solid #e8e5d9', borderRadius: 10, boxShadow: '0 5px 15px #304b3d1c', padding: '8px 12px', fontFamily: 'inherit', color: '#304439', fontSize: 11, textAlign: 'center' }}>
         <strong style={{ display: 'block', fontSize: 12, fontWeight: 650 }}>{building ? building.name : `Make this lot yours`}</strong>
@@ -288,6 +296,33 @@ function Car({ color, offset, axis, reducedMotion }: { color: string; offset: nu
   </group>;
 }
 
+function IslandSlab({ size, radius, position, color }: { size: Vec3; radius: number; position: Vec3; color: string }) {
+  const [width, height, depth] = size;
+  const geometry = useMemo(() => {
+    const x = width / 2;
+    const z = depth / 2;
+    const r = radius;
+    const shape = new THREE.Shape();
+    shape.moveTo(-x + r, -z);
+    shape.lineTo(x - r, -z);
+    shape.quadraticCurveTo(x, -z, x, -z + r);
+    shape.lineTo(x, z - r);
+    shape.quadraticCurveTo(x, z, x - r, z);
+    shape.lineTo(-x + r, z);
+    shape.quadraticCurveTo(-x, z, -x, z - r);
+    shape.lineTo(-x, -z + r);
+    shape.quadraticCurveTo(-x, -z, -x + r, -z);
+    const bevel = Math.min(0.06, height * 0.2);
+    const extrusion = height - bevel * 2;
+    const result = new THREE.ExtrudeGeometry(shape, { depth: extrusion, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 3, curveSegments: 8, steps: 1 });
+    result.translate(0, 0, -extrusion / 2);
+    result.rotateX(-Math.PI / 2);
+    return result;
+  }, [width, height, depth, radius]);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  return <mesh geometry={geometry} position={position} castShadow receiveShadow><meshStandardMaterial color={color} roughness={0.95} /></mesh>;
+}
+
 function Island({ daylight, reducedMotion }: { daylight: boolean; reducedMotion: boolean }) {
   const perimeterTrees: [number, number, number][] = [
     [-10.5, -8.5, 1], [-10.55, -4.3, 0], [-10.5, 3.3, 2], [-10.5, 8.7, 0],
@@ -296,9 +331,9 @@ function Island({ daylight, reducedMotion }: { daylight: boolean; reducedMotion:
     [-8.4, 10.5, 0], [-4.7, 10.5, 1], [4.8, 10.5, 2], [8.6, 10.5, 0],
   ];
   return <group>
-    <RoundedBox args={[23.5, 0.7, 23.5]} position={[0, -0.61, 0]} radius={0.65} smoothness={3} castShadow receiveShadow><meshStandardMaterial color="#c9b995" roughness={0.95} /></RoundedBox>
-    <RoundedBox args={[23.65, 0.27, 23.65]} position={[0, -0.17, 0]} radius={0.5} smoothness={3} receiveShadow><meshStandardMaterial color="#a8c894" roughness={0.95} /></RoundedBox>
-    <RoundedBox args={[21.05, 0.07, 21.05]} position={[0, -0.01, 0]} radius={0.2} smoothness={2} receiveShadow><meshStandardMaterial color={palette.pavement} /></RoundedBox>
+    <IslandSlab size={[23.5, 0.7, 23.5]} position={[0, -0.61, 0]} radius={0.7} color="#c9b995" />
+    <IslandSlab size={[23.65, 0.27, 23.65]} position={[0, -0.17, 0]} radius={0.65} color="#a8c894" />
+    <IslandSlab size={[21.05, 0.07, 21.05]} position={[0, -0.01, 0]} radius={0.25} color={palette.pavement} />
     <Box position={[0, 0.035, 0]} size={[1.72, 0.025, 23.6]} color={palette.road} />
     <Box position={[0, 0.035, 0]} size={[23.6, 0.026, 1.72]} color={palette.road} />
     {Array.from({ length: 13 }, (_, i) => (i - 6) * 1.75).filter(value => Math.abs(value) > 2).map(value => <group key={value}>
@@ -351,17 +386,23 @@ function CameraControls({ resetKey }: { resetKey: number }) {
 function World(props: CitySceneProps & { reducedMotion: boolean }) {
   const buildingsByPlot = useMemo(() => new Map(props.buildings.map(building => [building.plot, building])), [props.buildings]);
   return <>
-    <color attach="background" args={[props.daylight ? '#f2eee6' : '#273847']} />
-    <fog attach="fog" args={[props.daylight ? '#f2eee6' : '#273847', 65, 130]} />
     <ambientLight intensity={props.daylight ? 1.5 : 0.7} color={props.daylight ? '#fff5df' : '#a5bfde'} />
     <hemisphereLight args={['#fff8ea', '#8eab89', props.daylight ? 1.2 : 0.45]} />
     <directionalLight position={[-14, 24, 12]} intensity={props.daylight ? 3.2 : 1.2} color={props.daylight ? '#fff3d9' : '#a3c3ed'} castShadow shadow-mapSize={[2048, 2048]} shadow-camera-left={-20} shadow-camera-right={20} shadow-camera-top={20} shadow-camera-bottom={-20} shadow-camera-near={1} shadow-camera-far={70} shadow-bias={-0.00015} shadow-normalBias={0.035} shadow-radius={3} />
-    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -1.06, 0]} receiveShadow><planeGeometry args={[200, 200]} /><meshStandardMaterial color={props.daylight ? '#f2eee6' : '#273847'} roughness={1} /></mesh>
-    <Island daylight={props.daylight} reducedMotion={props.reducedMotion} />
-    {Array.from({ length: 36 }, (_, plot) => {
-      const building = buildingsByPlot.get(plot);
-      return <CityLot key={plot} plot={plot} building={building} selected={props.selectedPlot === plot} selectedBuilding={Boolean(building && props.selectedBuildingId === building.id)} online={Boolean(building?.owner_id && props.onlineOwnerIds.has(building.owner_id))} onPlotSelect={props.onPlotSelect} onBuildingSelect={props.onBuildingSelect} previewDesign={props.previewDesign} daylight={props.daylight} reducedMotion={props.reducedMotion} />;
-    })}
+    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -1.06, 0]} receiveShadow><planeGeometry args={[200, 200]} /><shadowMaterial transparent opacity={props.daylight ? 0.13 : 0.22} /></mesh>
+    <SolidBoxes limit={6000} castShadow receiveShadow frustumCulled={false}>
+      <boxGeometry args={[1, 1, 1]} />
+      <meshStandardMaterial roughness={0.8} />
+      <GlowingBoxes limit={2000} castShadow receiveShadow frustumCulled={false}>
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial roughness={0.75} emissive="#f8c57b" emissiveIntensity={0.55} />
+        <Island daylight={props.daylight} reducedMotion={props.reducedMotion} />
+        {Array.from({ length: 36 }, (_, plot) => {
+          const building = buildingsByPlot.get(plot);
+          return <CityLot key={plot} plot={plot} building={building} selected={props.selectedPlot === plot} selectedBuilding={Boolean(building && props.selectedBuildingId === building.id)} online={Boolean(building?.owner_id && props.onlineOwnerIds.has(building.owner_id))} onPlotSelect={props.onPlotSelect} onBuildingSelect={props.onBuildingSelect} previewDesign={props.previewDesign} daylight={props.daylight} reducedMotion={props.reducedMotion} />;
+        })}
+      </GlowingBoxes>
+    </SolidBoxes>
     <CameraControls resetKey={props.resetKey} />
   </>;
 }
@@ -375,7 +416,7 @@ export default function CityScene(props: CitySceneProps) {
     query.addEventListener('change', update);
     return () => query.removeEventListener('change', update);
   }, []);
-  return <Canvas orthographic shadows dpr={[1, 1.5]} camera={{ position: [26, 24, 30], zoom: 25, near: 0.1, far: 200 }} gl={{ antialias: true, alpha: false, powerPreference: 'high-performance' }} style={{ width: '100%', height: '100%', touchAction: 'none' }}>
+  return <Canvas orthographic shadows dpr={[1, 1.5]} camera={{ position: [26, 24, 30], zoom: 25, near: 0.1, far: 200 }} gl={{ antialias: true, alpha: true, powerPreference: 'high-performance' }} style={{ width: '100%', height: '100%', touchAction: 'none' }}>
     <Suspense fallback={null}><World {...props} reducedMotion={reducedMotion} /></Suspense>
   </Canvas>;
 }

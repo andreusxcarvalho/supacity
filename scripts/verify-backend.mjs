@@ -92,12 +92,23 @@ function rpcBuilding(data, label) {
 
 function watchInsert(observer, plot) {
   let resolveInsert
+  let resolvePostgresReady
+  let rejectPostgresReady
   const received = new Promise((resolve) => { resolveInsert = resolve })
+  const postgresReady = new Promise((resolve, reject) => {
+    resolvePostgresReady = resolve
+    rejectPostgresReady = reject
+  })
   const channel = observer.channel(`verify-${Date.now()}-${plot}`)
+    .on('system', {}, (payload) => {
+      if (payload.extension !== 'postgres_changes') return
+      if (payload.status === 'ok') resolvePostgresReady()
+      else rejectPostgresReady(new Error(`Postgres Changes subscription failed: ${payload.message}`))
+    })
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'buildings', filter: `plot=eq.${plot}` }, (payload) => {
       resolveInsert(payload.new)
     })
-  const subscribed = new Promise((resolve, reject) => {
+  const channelReady = new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error('Realtime subscription timed out')), 15_000)
     channel.subscribe((status, error) => {
       if (status === 'SUBSCRIBED') {
@@ -109,6 +120,8 @@ function watchInsert(observer, plot) {
       }
     })
   })
+  // A channel join can finish before the replication subscription is ready.
+  const subscribed = withTimeout(Promise.all([channelReady, postgresReady]), 15_000, 'Postgres Changes subscription readiness timed out')
   return { subscribed, received }
 }
 
