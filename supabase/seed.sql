@@ -1,0 +1,1 @@
+-- SupaCity demo seed data will be added with the application schema.
